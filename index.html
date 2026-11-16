@@ -1213,7 +1213,7 @@
 <div class="container">
 
   <div class="header">
-    <div class="title">HHHS 團購系統 <span class="app-version">v0.12.5</span></div>
+    <div class="title">HHHS 團購系統 <span class="app-version">v0.12.6</span></div>
     <div class="subtitle">LINE 團購小幫手</div>
   </div>
 
@@ -1582,6 +1582,22 @@
     <button type="button" id="proxyPersonnelSubmit" onclick="submitProxyPersonnel()">確認</button>
   </div>
   <div style="margin-top:18px;"><button type="button" class="outline" id="proxyPersonnelClose" onclick="closeProxyPersonnel()">關閉</button></div>
+</dialog>
+
+<dialog id="paymentEntryDialog" aria-labelledby="paymentEntryTitle" style="width:min(420px, calc(100% - 28px));max-height:90vh;border:0;border-radius:14px;padding:20px;" oncancel="if (participantsViewState?.paymentBusy) event.preventDefault();">
+  <form onsubmit="submitPaymentEntry(event)">
+    <h2 id="paymentEntryTitle" style="margin-top:0;"></h2>
+    <p id="paymentEntryDescription"></p>
+    <label for="paymentEntryAmount" id="paymentEntryAmountLabel"></label>
+    <input id="paymentEntryAmount" type="number" inputmode="decimal" min="0" max="1000000000" step="0.01" required>
+    <div id="paymentEntryReasonField">
+      <label for="paymentEntryReason">更正原因</label>
+      <textarea id="paymentEntryReason" rows="2" maxlength="500" placeholder="例如輸入錯誤或已退款"></textarea>
+    </div>
+    <div id="paymentEntryError" class="error" role="alert"></div>
+    <button id="paymentEntrySubmit" type="submit">儲存</button>
+    <button id="paymentEntryCancel" type="button" class="outline" onclick="document.getElementById('paymentEntryDialog').close()">取消</button>
+  </form>
 </dialog>
 
 <script>
@@ -3074,31 +3090,22 @@ async function operateOrderPayment(index, action) {
     if (!confirm('確認已收到 ' + payment.orderName + ' 的剩餘款項 $' + formatNumber(payment.remainingAmount) + '？')) return;
   } else if (action === 'REJECT') {
     if (!confirm('確認尚未收到完整款項，並退回這個提醒？')) return;
-  } else {
-    const answer = prompt(action === 'PARTIAL'
-      ? '這次收到多少？（會加到已收金額，尚欠 $' + formatNumber(payment.remainingAmount) + '）'
-      : '將累計已收金額更正為多少？（目前 $' + formatNumber(payment.paidAmount) + '）',
-      action === 'CORRECT' ? String(payment.paidAmount) : '');
-    if (answer === null) return;
-    if (!answer.trim() || !Number.isFinite(Number(answer)) || Number(answer) < 0) {
-      alert('請輸入正確金額'); return;
-    }
-    payload.amount = Number(answer);
-    if (action === 'CORRECT') {
-      const note = prompt('請填寫更正原因，例如輸入錯誤或已退款：', '');
-      if (note === null) return;
-      if (!note.trim()) { alert('請填寫更正原因'); return; }
-      payload.note = note.trim();
-    }
+  } else if (action === 'PARTIAL' || action === 'CORRECT') {
+    openPaymentEntry(state, payment, payload);
+    return;
   }
+  await saveParticipantPayment(state, payload);
+}
+
+async function saveParticipantPayment(state, payload, feedback) {
   state.paymentBusy = true;
   renderParticipantPayments();
   try {
     const result = await adminPost('updateOrderPayment', payload);
     if (!result.success) throw new Error(result.message || '付款操作失敗');
-    if (participantsViewState === state) alert(result.message || '付款資料已更新');
+    if (participantsViewState === state) (feedback?.success || alert)(result.message || '付款資料已更新');
   } catch (error) {
-    if (participantsViewState === state) alert(error.message || '付款操作失敗');
+    if (participantsViewState === state) (feedback?.error || alert)(error.message || '付款操作失敗');
   } finally {
     state.paymentBusy = false;
     if (participantsViewState === state) await loadParticipantPayments(state);
@@ -3804,6 +3811,9 @@ function openParticipants(buyId) {
 
 
 function closeParticipants() {
+  const paymentDialog = document.getElementById('paymentEntryDialog');
+  if (paymentDialog?.open) paymentDialog.close();
+  paymentEntry = null;
   participantsRequestSequence++;
   participantsViewState = null;
   const panel =
@@ -7086,7 +7096,8 @@ function resetGroupContext() {
   proxyTransferState=null;reopenBuyState=null;
   proxyPersonnelState=null;
   const personnel=document.getElementById('proxyPersonnelDialog');if(personnel?.open)personnel.close();
-  for(const id of ['proxyTransferDialog','reopenBuyDialog']){const dialog=document.getElementById(id);if(dialog?.open)dialog.close();}
+  paymentEntry=null;
+  for(const id of ['proxyTransferDialog','reopenBuyDialog','paymentEntryDialog']){const dialog=document.getElementById(id);if(dialog?.open)dialog.close();}
   for(const id of ['homePanel','adminPanel','adminFormPanel','orderPanel','participantsPanel']) {
     const node=document.getElementById(id);if(node){node.style.display='none';node.classList.remove('show');}
   }
@@ -7195,7 +7206,7 @@ async function workerPost(action, payload) {
     body.expectedBuyVersion=orderBuyVersion ?? buyVersions.get(body.buyId);
     if (body.orderId) body.expectedVersion=orderVersions.get(body.orderId);
   }
-  if (action==='updateOrderPayment'||(action==='transferOrderProxy'&&body.expectedVersion===undefined)) body.expectedVersion=paymentVersions.get(body.orderId);
+  if (['updateOrderPayment','transferOrderProxy'].includes(action)&&body.expectedVersion===undefined) body.expectedVersion=paymentVersions.get(body.orderId);
   if (action==='adminUpdateGroupBuy') body.expectedVersion=editingBuyVersions.get(body.buyId);
   if (['adminOpenGroupBuy','adminCloseGroupBuy','adminForceCloseGroupBuy','adminApproveGroupBuy','adminSuspendGroupBuy','adminReopenGroupBuy'].includes(action)) body.expectedVersion=buyVersions.get(body.buyId);
   const controller=new AbortController();
@@ -7528,6 +7539,58 @@ async function saveGroupSetting(kind,enabled,userId){
   try{const r=await adminPost('saveGroupConfiguration',{kind,enabled,...(kind==='approval'?{}:{userId}),expectedVersion:s.data.version});if(settingsState!==s)return;s.data=r;s.message='設定已更新';}
   catch(error){if(settingsState===s)s.message=error.message+'；可按更新設定重新讀取。';}
   finally{if(settingsState===s){s.busy=false;renderGroupSettings();}}
+}
+
+let paymentEntry = null;
+
+function openPaymentEntry(state, payment, payload) {
+  const dialog = document.getElementById('paymentEntryDialog');
+  if (dialog.open || !payment.canManage) return;
+  const correcting = payload.paymentAction === 'CORRECT';
+  paymentEntry = {state, payment, payload, version: paymentVersions.get(payment.orderId)};
+  document.getElementById('paymentEntryTitle').textContent = correcting ? '更正收款' : '登記部分收款';
+  document.getElementById('paymentEntryDescription').textContent = payment.orderName
+    + '｜目前已收 $' + formatNumber(payment.paidAmount) + '／尚欠 $' + formatNumber(payment.remainingAmount);
+  document.getElementById('paymentEntryAmountLabel').textContent = correcting ? '更正後的累計實收金額' : '本次收到的金額';
+  const amount = document.getElementById('paymentEntryAmount');
+  amount.min = correcting ? '0' : '0.01';
+  amount.max = correcting ? '1000000000' : String(payment.remainingAmount);
+  amount.value = correcting ? String(payment.paidAmount) : '';
+  const reason = document.getElementById('paymentEntryReason');
+  reason.value = '';
+  reason.required = correcting;
+  document.getElementById('paymentEntryReasonField').hidden = !correcting;
+  document.getElementById('paymentEntryError').textContent = '';
+  dialog.showModal();
+}
+
+async function submitPaymentEntry(event) {
+  event.preventDefault();
+  const dialog = document.getElementById('paymentEntryDialog');
+  const entry = paymentEntry;
+  if (!dialog.open || !entry || entry.state !== participantsViewState || entry.state.paymentBusy) return;
+  const status = document.getElementById('paymentEntryError');
+  if (entry.version !== paymentVersions.get(entry.payment.orderId)) {
+    status.textContent = '收款資料已更新，請關閉後重新開啟。';
+    return;
+  }
+  const amount = document.getElementById('paymentEntryAmount').valueAsNumber;
+  const note = document.getElementById('paymentEntryReason').value.trim();
+  if (!Number.isFinite(amount) || amount < 0) { status.textContent = '請輸入正確金額。'; return; }
+  if (entry.payload.paymentAction === 'CORRECT' && !note) { status.textContent = '請填寫更正原因。'; return; }
+
+  const submit = document.getElementById('paymentEntrySubmit');
+  const cancel = document.getElementById('paymentEntryCancel');
+  submit.disabled = cancel.disabled = true;
+  status.textContent = '正在儲存…';
+  try {
+    await saveParticipantPayment(entry.state, {...entry.payload, amount, note, expectedVersion: entry.version}, {
+      success() { dialog.close(); },
+      error(message) { status.textContent = message; }
+    });
+  } finally {
+    submit.disabled = cancel.disabled = false;
+  }
 }
 
 </script>
