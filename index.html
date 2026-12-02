@@ -1202,6 +1202,7 @@
 
 #workspaceRoles { min-width:0; }
     .description { white-space:pre-wrap; overflow-wrap:anywhere; }
+    .description a { color:#1569bc; text-decoration:underline; }
     #workspaceRoles button[aria-pressed="true"], #adminViewTabs .admin-view-tab.active { background:#246b3f; color:#fff; border-color:#246b3f; opacity:1; }
     #workspaceRoles button { margin:0; white-space:normal; overflow:visible; line-height:1.4; }
     .login-chip { flex-wrap:wrap; gap:4px; font-size:12px; padding:4px 6px; }
@@ -1215,7 +1216,7 @@
 <div class="container">
 
   <div class="header">
-    <div class="title">HHHS 團購系統 <span class="app-version">v0.12.9</span></div>
+    <div class="title">HHHS 團購系統 <span class="app-version">v0.12.10</span></div>
     <div class="subtitle">LINE 團購小幫手</div>
   </div>
 
@@ -2778,7 +2779,7 @@ function renderCarousel(items, carouselId, dotsId, loadingId, openMode, forcedSt
         <div class="product-name">${escapeHtml(item.name)}</div>
 
         ${item.description
-          ? `<div class="description">${escapeHtml(item.description)}</div>`
+          ? `<div class="description">${renderDescription(item.description)}</div>`
           : ''}
 
         ${renderGroupBuyPriceInfo(item)}
@@ -4352,12 +4353,7 @@ async function openOrder(buyId) {
     .textContent =
       currentBuy.name || '';
 
-  document
-    .getElementById(
-      'orderDescription'
-    )
-    .textContent =
-      currentBuy.description || '';
+  document.getElementById('orderDescription').innerHTML = renderDescription(currentBuy.description);
 
   document
     .getElementById(
@@ -7374,6 +7370,33 @@ function formatNumber(value) {
   return Number(value || 0).toLocaleString('zh-TW');
 }
 
+
+function renderDescription(value) {
+  const text = String(value ?? '');
+  const urls = /(?:https?:\/\/|www\.)[^\s<>"'，。！？、；：]+/giu;
+  let result = '';
+  let cursor = 0;
+
+  for (const match of text.matchAll(urls)) {
+    let label = match[0].replace(/[.,!?;:]+$/u, '');
+    for (const [opening, closing] of [['(', ')'], ['[', ']'], ['{', '}'], ['（', '）']]) {
+      while (label.endsWith(closing) && label.split(closing).length > label.split(opening).length) {
+        label = label.slice(0, -1);
+      }
+    }
+    result += escapeHtml(text.slice(cursor, match.index));
+    try {
+      const url = new URL(/^www\./i.test(label) ? 'https://' + label : label);
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported URL');
+      result += '<a href="' + escapeHtml(url.href) + '" target="_blank" rel="noopener noreferrer">'
+        + escapeHtml(label) + '</a>';
+    } catch {
+      result += escapeHtml(label);
+    }
+    cursor = match.index + label.length;
+  }
+  return result + escapeHtml(text.slice(cursor));
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
